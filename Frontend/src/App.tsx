@@ -1,15 +1,47 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { ArrowUpRight, Disc3, Music2, Search, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { exchangeSpotifyCode, getSpotifyProfile, isSpotifyConfigured, loginWithSpotify } from "@/lib/spotify";
+import { exchangeSpotifyCode, getSpotifyProfile, isSpotifyConfigured, loginWithSpotify, refreshSpotifyToken } from "@/lib/spotify";
+import type { SpotifyTokenResponse } from "@/lib/spotify";
 import { spotifyTokenAtom, spotifyUserAtom } from "@/state/spotify";
+
+const sessionKey = "spotify_session";
+type SpotifySession = { accessToken: string; refreshToken?: string; expiresAt: number };
 
 export default function App() {
   const [token, setToken] = useAtom(spotifyTokenAtom);
   const [user, setUser] = useAtom(spotifyUserAtom);
   const [error, setError] = useState("");
+  const [session, setSession] = useState<SpotifySession | null>(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(sessionKey) ?? "null") as SpotifySession | null;
+      return saved && typeof saved.accessToken === "string" && typeof saved.expiresAt === "number" ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const generation = useRef(0);
   const configured = isSpotifyConfigured();
+
+  const logout = useCallback(() => {
+    generation.current += 1;
+    sessionStorage.removeItem(sessionKey);
+    setSession(null);
+    setToken(null);
+    setUser(null);
+    setError("");
+  }, [setToken, setUser]);
+
+  function saveSession(result: SpotifyTokenResponse, previousRefreshToken?: string) {
+    const next = {
+      accessToken: result.access_token,
+      refreshToken: result.refresh_token ?? previousRefreshToken,
+      expiresAt: Date.now() + result.expires_in * 1000,
+    };
+    sessionStorage.setItem(sessionKey, JSON.stringify(next));
+    setSession(next);
+  }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -22,11 +54,11 @@ export default function App() {
     }
     if (!code) return;
     let cancelled = false;
+    const currentGeneration = generation.current;
     void exchangeSpotifyCode(code)
-      .then(async (result) => {
-        if (cancelled) return;
-        setToken(result.access_token);
-        setUser(await getSpotifyProfile(result.access_token));
+      .then((result) => {
+        if (cancelled || generation.current !== currentGeneration) return;
+        saveSession(result);
         window.history.replaceState({}, "", window.location.pathname);
       })
       .catch((reason: unknown) => {
@@ -37,6 +69,52 @@ export default function App() {
     };
   }, [setToken, setUser]);
 
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    const currentGeneration = generation.current;
+    const active = () => !cancelled && generation.current === currentGeneration;
+    const refresh = async () => {
+      if (!session.refreshToken) {
+        if (active()) {
+          logout();
+          setError("Your Spotify session expired. Please reconnect.");
+        }
+        return;
+      }
+      try {
+        const result = await refreshSpotifyToken(session.refreshToken);
+        if (active()) saveSession(result, session.refreshToken);
+      } catch {
+        if (active()) {
+          logout();
+          setError("Could not refresh your Spotify session. Please reconnect.");
+        }
+      }
+    };
+    const remaining = session.expiresAt - Date.now();
+    if (remaining <= 0) {
+      void refresh();
+      return () => { cancelled = true; };
+    }
+    setToken(session.accessToken);
+    void getSpotifyProfile(session.accessToken)
+      .then((profile) => { if (active()) setUser(profile); })
+      .catch((reason: unknown) => {
+        if (!active()) return;
+        if (reason instanceof Error && reason.message.includes("(401)")) {
+          void refresh();
+        } else {
+          setError("Could not load your Spotify profile. Please try again later.");
+        }
+      });
+    const timer = window.setTimeout(() => void refresh(), Math.max(1000, remaining - 60_000));
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [session, setToken, setUser, logout]);
+
   return (
     <main className="min-h-screen overflow-hidden">
       <header className="mx-auto flex max-w-7xl items-center justify-between px-6 py-7 lg:px-10">
@@ -44,8 +122,11 @@ export default function App() {
           <span className="grid size-9 place-items-center rounded-xl bg-primary text-primary-foreground"><Music2 size={18} /></span>
           inquiry<span className="text-primary">.</span>
         </a>
-        {user ? (
-          <span className="text-sm text-muted-foreground">Connected as <strong className="text-foreground">{user.display_name}</strong></span>
+        {session ? (
+          <div className="flex items-center gap-3">
+            <span className="text-sm text-muted-foreground">{user ? <>Connected as <strong className="text-foreground">{user.display_name}</strong></> : "Connecting to Spotify..."}</span>
+            <Button size="sm" variant="outline" onClick={logout}>Log out</Button>
+          </div>
         ) : (
           <Button size="sm" variant="outline" onClick={() => void loginWithSpotify().catch((reason: Error) => setError(reason.message))}>
             Connect Spotify <ArrowUpRight size={15} />
@@ -65,7 +146,7 @@ export default function App() {
             Explore the details behind your favorite tracks, find patterns in your playlists, and make your next listening session yours.
           </p>
           <div className="mt-9 flex flex-wrap items-center gap-4">
-            <Button onClick={() => void loginWithSpotify().catch((reason: Error) => setError(reason.message))}>
+            <Button disabled={Boolean(session)} onClick={() => void loginWithSpotify().catch((reason: Error) => setError(reason.message))}>
               {user ? "Connected to Spotify" : "Get started with Spotify"} <ArrowUpRight size={17} />
             </Button>
             <span className="text-xs text-muted-foreground">Your library stays yours.</span>

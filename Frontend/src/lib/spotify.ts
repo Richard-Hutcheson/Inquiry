@@ -5,8 +5,9 @@ const tokenEndpoint = "https://accounts.spotify.com/api/token";
 const scopes = ["user-read-private", "user-read-email", "playlist-read-private", "playlist-modify-public", "playlist-modify-private"];
 
 const verifierKey = "spotify_pkce_verifier";
-type SpotifyTokenResponse = { access_token: string; expires_in: number; token_type: string };
+export type SpotifyTokenResponse = { access_token: string; expires_in: number; token_type: string; refresh_token?: string };
 const codeExchanges = new Map<string, Promise<SpotifyTokenResponse>>();
+const tokenRefreshes = new Map<string, Promise<SpotifyTokenResponse>>();
 
 export interface SpotifyUser {
   id: string;
@@ -92,4 +93,27 @@ export async function getSpotifyProfile(token: string): Promise<SpotifyUser> {
   });
   if (!response.ok) throw new Error(`Spotify profile request failed (${response.status}).`);
   return (await response.json()) as SpotifyUser;
+}
+
+export function refreshSpotifyToken(refreshToken: string): Promise<SpotifyTokenResponse> {
+  const existing = tokenRefreshes.get(refreshToken);
+  if (existing) return existing;
+  const refresh = refreshSpotifyTokenOnce(refreshToken).finally(() => tokenRefreshes.delete(refreshToken));
+  tokenRefreshes.set(refreshToken, refresh);
+  return refresh;
+}
+
+async function refreshSpotifyTokenOnce(refreshToken: string): Promise<SpotifyTokenResponse> {
+  if (!clientId) throw new Error("Spotify client configuration is missing.");
+  const response = await fetch(tokenEndpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    }),
+  });
+  if (!response.ok) throw new Error(`Spotify token refresh failed (${response.status}).`);
+  return (await response.json()) as SpotifyTokenResponse;
 }
