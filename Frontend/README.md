@@ -12,6 +12,22 @@ The Spotify integration uses Authorization Code with PKCE. Register the redirect
 URI in the Spotify Developer Dashboard. Client secrets must never be placed in
 this frontend; the PKCE flow does not require one.
 
+## Spotify library
+
+After sign-in, Inquiry opens `/library`. If hosting the production build, serve
+`index.html` for `/library` and for the registered callback path.
+
+Browse Liked Songs and playlists, search within the selected collection, and
+select a track to inspect its metadata. Sessions created before library and
+playback access was added can use **Reconnect Spotify** to grant those permissions.
+
+Browser playback requires a Spotify Premium account and a browser compatible
+with Spotify's Web Playback SDK. Spotify may hide the contents of playlists you
+follow but don't own or collaborate on. Musical stats such as tempo, key, and
+energy come from [ReccoBeats](https://reccobeats.com/docs/apis/get-audio-features).
+No additional credentials are needed. Stats are available for tracks that
+ReccoBeats has analyzed.
+
 ## Useful commands
 
 - `npm run dev` — start Vite

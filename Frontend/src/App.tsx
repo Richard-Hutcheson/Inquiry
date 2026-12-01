@@ -2,24 +2,29 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { ArrowUpRight, Disc3, ExternalLink, Music2, Search, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SpotifyLibrary } from "@/components/library/SpotifyLibrary";
 import {
 	exchangeSpotifyCode,
+	getGrantedScopes,
 	getSpotifyProfile,
 	isSpotifyConfigured,
 	loginWithSpotify,
 	refreshSpotifyToken,
+	SpotifyApiError,
 } from "@/lib/spotify";
 import type { SpotifyTokenResponse } from "@/lib/spotify";
 import { spotifyTokenAtom, spotifyUserAtom } from "@/state/spotify";
 
 const sessionKey = "spotify_session";
-type SpotifySession = { accessToken: string; refreshToken?: string; expiresAt: number };
+const libraryPath = "/library";
+type SpotifySession = { accessToken: string; refreshToken?: string; expiresAt: number; scopes?: string[] };
 
 export default function App() {
 	const [token, setToken] = useAtom(spotifyTokenAtom);
 	const [user, setUser] = useAtom(spotifyUserAtom);
 	const [error, setError] = useState("");
 	const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+	const [signingIn, setSigningIn] = useState(() => new URLSearchParams(window.location.search).has("code"));
 	const [session, setSession] = useState<SpotifySession | null>(() => {
 		try {
 			const saved = JSON.parse(sessionStorage.getItem(sessionKey) ?? "null") as SpotifySession | null;
@@ -38,13 +43,15 @@ export default function App() {
 		setToken(null);
 		setUser(null);
 		setError("");
+		window.history.replaceState(null, "", "/");
 	}, [setToken, setUser]);
 
-	function saveSession(result: SpotifyTokenResponse, previousRefreshToken?: string) {
+	function saveSession(result: SpotifyTokenResponse, previous?: SpotifySession) {
 		const next = {
 			accessToken: result.access_token,
-			refreshToken: result.refresh_token ?? previousRefreshToken,
+			refreshToken: result.refresh_token ?? previous?.refreshToken,
 			expiresAt: Date.now() + result.expires_in * 1000,
+			scopes: getGrantedScopes(result, previous && (previous.scopes ?? [])),
 		};
 		sessionStorage.setItem(sessionKey, JSON.stringify(next));
 		setSession(next);
@@ -56,6 +63,7 @@ export default function App() {
 		const authError = params.get("error");
 		if (authError) {
 			setError(`Spotify sign-in was not completed: ${authError}`);
+			setSigningIn(false);
 			window.history.replaceState({}, "", window.location.pathname);
 			return;
 		}
@@ -66,15 +74,29 @@ export default function App() {
 			.then((result) => {
 				if (cancelled || generation.current !== currentGeneration) return;
 				saveSession(result);
-				window.history.replaceState({}, "", window.location.pathname);
+				window.history.replaceState(null, "", libraryPath);
 			})
 			.catch((reason: unknown) => {
-				if (!cancelled) setError(reason instanceof Error ? reason.message : "Spotify sign-in failed.");
+				if (cancelled || generation.current !== currentGeneration) return;
+				window.history.replaceState(null, "", "/");
+				setError(reason instanceof Error ? reason.message : "Spotify sign-in failed.");
+			})
+			.finally(() => {
+				if (!cancelled && generation.current === currentGeneration) setSigningIn(false);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [setToken, setUser]);
+	}, []);
+
+	useEffect(() => {
+		if (signingIn) return;
+		if (token && window.location.pathname !== libraryPath) {
+			window.history.replaceState(null, "", libraryPath);
+		} else if (!session && window.location.pathname === libraryPath) {
+			window.history.replaceState(null, "", "/");
+		}
+	}, [session, signingIn, token]);
 
 	useEffect(() => {
 		if (!session) return;
@@ -91,7 +113,7 @@ export default function App() {
 			}
 			try {
 				const result = await refreshSpotifyToken(session.refreshToken);
-				if (active()) saveSession(result, session.refreshToken);
+				if (active()) saveSession(result, session);
 			} catch {
 				if (active()) {
 					logout();
@@ -113,7 +135,7 @@ export default function App() {
 			})
 			.catch((reason: unknown) => {
 				if (!active()) return;
-				if (reason instanceof Error && reason.message.includes("(401)")) {
+				if (reason instanceof SpotifyApiError && reason.status === 401) {
 					void refresh();
 				} else {
 					setError("Could not load your Spotify profile. Please try again later.");
@@ -126,11 +148,21 @@ export default function App() {
 		};
 	}, [session, setToken, setUser, logout]);
 
+	function connect() {
+		setError("");
+		void loginWithSpotify().catch((reason: unknown) => {
+			setError(reason instanceof Error ? reason.message : "Could not connect to Spotify.");
+		});
+	}
+
+	const inLibrary = Boolean(token && !signingIn);
 	return (
-		<main id="app-main" className="app-main min-h-screen overflow-hidden">
+		<main id="app-main" className={`app-main min-h-screen ${inLibrary ? "app-main--library" : "overflow-hidden"}`}>
 			<header
 				id="site-header"
-				className="site-header mx-auto flex max-w-7xl items-center justify-between px-6 py-7 lg:px-10">
+				className={`site-header mx-auto flex items-center justify-between ${inLibrary
+					? "site-header--library"
+					: "max-w-7xl px-6 py-7 lg:px-10"}`}>
 				<a id="site-brand" className="site-brand flex items-center gap-2.5 font-semibold tracking-tight" href="/">
 					<span
 						id="site-brand-mark"
@@ -139,13 +171,10 @@ export default function App() {
 					</span>
 					inquiry<span className="text-primary">.</span>
 				</a>
-				{session ? (
+				{inLibrary ? (
 					<div
 						id="profile-menu"
 						className="profile-menu relative"
-						onMouseEnter={() => setProfileMenuOpen(true)}
-						onMouseLeave={() => setProfileMenuOpen(false)}
-						onFocus={() => setProfileMenuOpen(true)}
 						onBlur={(event) => {
 							if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setProfileMenuOpen(false);
 						}}>
@@ -214,18 +243,24 @@ export default function App() {
 							</button>
 						</div>
 					</div>
-				) : (
+				) : !signingIn && !session ? (
 					<Button
 						id="header-connect-button"
 						className="header-connect-button"
 						size="sm"
 						variant="outline"
-						onClick={() => void loginWithSpotify().catch((reason: Error) => setError(reason.message))}>
+						onClick={connect}>
 						Connect Spotify <ArrowUpRight size={15} />
 					</Button>
-				)}
+				) : null}
 			</header>
 
+			{token && !signingIn ? (
+				<SpotifyLibrary token={token} scopes={session?.scopes ?? []} onReconnect={connect} authError={error} />
+			) : signingIn || session ? (
+				<p id="spotify-session-status" className="spotify-session-status mx-auto max-w-7xl px-6 py-8 text-sm text-muted-foreground"
+					role="status">Connecting to Spotify…</p>
+			) : (
 			<section
 				id="hero-section"
 				className="hero-section mx-auto grid min-h-[calc(100vh-88px)] max-w-7xl items-center gap-14 px-6 pb-20 pt-12 lg:grid-cols-[1.05fr_0.95fr] lg:px-10 lg:pb-28">
@@ -245,9 +280,8 @@ export default function App() {
 						<Button
 							id="hero-connect-button"
 							className="hero-connect-button"
-							disabled={Boolean(session)}
-							onClick={() => void loginWithSpotify().catch((reason: Error) => setError(reason.message))}>
-							{user ? "Connected to Spotify" : "Get started with Spotify"} <ArrowUpRight size={17} />
+							onClick={connect}>
+							Get started with Spotify <ArrowUpRight size={17} />
 						</Button>
 						<span id="privacy-note" className="privacy-note text-xs text-muted-foreground">
 							Your library stays yours.
@@ -265,11 +299,6 @@ export default function App() {
 							role="alert"
 							className="spotify-error-message mt-4 max-w-md text-sm text-rose-400">
 							{error}
-						</p>
-					)}
-					{token && (
-						<p id="spotify-session-status" className="spotify-session-status mt-3 text-xs text-primary">
-							Spotify access token received for this session.
 						</p>
 					)}
 				</div>
@@ -341,6 +370,7 @@ export default function App() {
 					</p>
 				</div>
 			</section>
+			)}
 		</main>
 	);
 }

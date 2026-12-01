@@ -2,10 +2,24 @@ const clientId = import.meta.env.VITE_SPOTIFY_CLIENT_ID as string | undefined;
 const redirectUri = import.meta.env.VITE_SPOTIFY_REDIRECT_URI as string | undefined;
 const authEndpoint = "https://accounts.spotify.com/authorize";
 const tokenEndpoint = "https://accounts.spotify.com/api/token";
-const scopes = ["user-read-private", "user-read-email", "playlist-read-private", "playlist-modify-public", "playlist-modify-private"];
+const scopes = [
+  "user-read-private",
+  "user-read-email",
+  "playlist-read-private",
+  "playlist-read-collaborative",
+  "user-library-read",
+  "streaming",
+  "user-modify-playback-state",
+];
 
 const verifierKey = "spotify_pkce_verifier";
-export type SpotifyTokenResponse = { access_token: string; expires_in: number; token_type: string; refresh_token?: string };
+export type SpotifyTokenResponse = {
+  access_token: string;
+  expires_in: number;
+  token_type: string;
+  refresh_token?: string;
+  scope?: string;
+};
 const codeExchanges = new Map<string, Promise<SpotifyTokenResponse>>();
 const tokenRefreshes = new Map<string, Promise<SpotifyTokenResponse>>();
 
@@ -18,6 +32,10 @@ export interface SpotifyUser {
 
 export function isSpotifyConfigured() {
   return Boolean(clientId && redirectUri);
+}
+
+export function getGrantedScopes(result: SpotifyTokenResponse, previous?: string[]) {
+  return result.scope?.split(/\s+/).filter(Boolean) ?? previous ?? scopes;
 }
 
 function base64Url(bytes: Uint8Array) {
@@ -88,11 +106,32 @@ async function exchangeSpotifyCodeOnce(code: string): Promise<SpotifyTokenRespon
 }
 
 export async function getSpotifyProfile(token: string): Promise<SpotifyUser> {
-  const response = await fetch("https://api.spotify.com/v1/me", {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!response.ok) throw new Error(`Spotify profile request failed (${response.status}).`);
-  return (await response.json()) as SpotifyUser;
+  return spotifyRequest<SpotifyUser>(token, "/me");
+}
+
+const apiBase = "https://api.spotify.com/v1";
+
+export class SpotifyApiError extends Error {
+  constructor(public status: number, public retryAfter: number) {
+    super(status === 429
+      ? `Spotify is limiting requests. Try again in ${retryAfter} seconds.`
+      : `Spotify request failed (${status}).`);
+  }
+}
+
+export async function spotifyRequest<T>(token: string, path: string, options?: RequestInit): Promise<T> {
+  const url = new URL(path.startsWith("/") ? `${apiBase}${path}` : path);
+  if (url.origin !== "https://api.spotify.com" || !url.pathname.startsWith("/v1/")) {
+    throw new Error("Spotify returned an invalid API link.");
+  }
+  const headers = new Headers(options?.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(url, { ...options, headers, redirect: "error" });
+  if (!response.ok) {
+    throw new SpotifyApiError(response.status, Number(response.headers.get("Retry-After")) || 30);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
 }
 
 export function refreshSpotifyToken(refreshToken: string): Promise<SpotifyTokenResponse> {
