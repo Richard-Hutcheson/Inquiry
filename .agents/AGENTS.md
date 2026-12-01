@@ -1,3 +1,13 @@
+## Repository Guidance
+
+### Frontend UI
+
+- When adding or changing visible UI in `Frontend`, give each meaningful element a stable, descriptive `id` and a semantic, component-scoped `className` (for example, `profile-menu-trigger` and `profile-menu__trigger`).
+- Keep IDs unique within the rendered page. For repeated elements, use a descriptive class and a stable data attribute or React key rather than generating duplicate IDs.
+- Keep existing utility classes for styling; semantic class names and IDs are additional inspection hooks, not replacements for the current styling approach.
+- Use names that describe an element's role in the interface, so it is easy to locate the component and its styles from browser devtools.
+- Preserve accessible labels, keyboard focus states, and appropriate semantic HTML when adding interactive controls.
+
 ## Coding Conventions and Best Practices
 
 - Read the README.md to understand the purpose of the application
